@@ -1,0 +1,61 @@
+name: Build and push virt
+env:
+  REGISTRY: quay.io/trusted-execution-clusters
+  KUBEVIRT_IMAGE: fedora-coreos-kubevirt
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - coreos/justfile
+  pull_request:
+    branches:
+      - main
+    paths:
+      - coreos/justfile
+  schedule:
+    - cron: "0 0 * * MON"
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build-virt-images:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Build KubeVirt image
+        working-directory: coreos
+        run: just build kubevirt
+      - name: Generate KubeVirt tag
+        id: generate-tag
+        working-directory: coreos/cache/builds/latest/x86_64
+        run: |
+          set -eo pipefail
+
+          kubevirt_img=$(ls fedora-coreos-*-kubevirt.x86_64.ociarchive)
+          if [ -z "$kubevirt_img" ]; then
+            echo "Error: kubevirt_img is not found"
+            exit 1
+          fi
+          if [ $(echo "$kubevirt_img" | wc -l) -ne 1 ]; then
+            echo "Error: kubevirt_img is not unique"
+            exit 1
+          fi
+
+          tag=$(echo "$kubevirt_img" | sed -E 's/fedora-coreos-(.*)-kubevirt.x86_64.ociarchive/\1/')
+          sha=$(podman load -i $kubevirt_img | grep "Loaded image" | cut -d' ' -f2)
+          podman tag $sha $registry/$image:$tag
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        with:
+          image: ${{ env.KUBEVIRT_IMAGE }}
+          registry: ${{ env.REGISTRY }}
+      - name: Push KubeVirt image
+        uses: redhat-actions/push-to-registry@v3
+        if: (github.event_name == "push" || github.event_name == "workflow_dispatch" || github.event_name == "schedule") && github.ref == "refs/heads/main" && github.repository_owner == "trusted-execution-clusters"
+        with:
+          image: ${{ env.KUBEVIRT_IMAGE }}
+          tags: ${{ steps.generate-tag.outputs.tag }}
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
